@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bike command lab</title>
+<style>
+  :root { color-scheme: light dark; --b: #8884; }
+  body { font: 16px/1.4 system-ui, sans-serif; margin: 0 auto; max-width: 560px; padding: 16px; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  h2 { font-size: 16px; margin: 20px 0 8px; }
+  section { border-top: 1px solid var(--b); padding-top: 4px; }
+  input, button { font: inherit; padding: 12px; border-radius: 8px; border: 1px solid var(--b); }
+  input { width: 100%; box-sizing: border-box; margin-bottom: 8px; }
+  button { min-height: 48px; cursor: pointer; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .row { display: flex; gap: 8px; } .row input { margin: 0; }
+  .warn { background: #c0392b; color: #fff; border: 0; }
+  #status { font-size: 14px; white-space: pre-wrap; }
+  #log { font: 13px/1.5 ui-monospace, monospace; white-space: pre-wrap; border: 1px solid var(--b); border-radius: 8px; padding: 8px; min-height: 80px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>Bike command lab</h1>
+
+<section id="login">
+  <h2>Log in (Elfa account)</h2>
+  <input id="phone" inputmode="numeric" placeholder="Phone 03XXXXXXXXX" autocomplete="username">
+  <input id="pw" type="password" placeholder="Password" autocomplete="current-password">
+  <button id="loginBtn">Log in</button>
+</section>
+
+<div id="app" hidden>
+  <section>
+    <h2>Live tracker report (every 5 s)</h2>
+    <div id="status">Loading…</div>
+  </section>
+
+  <section>
+    <h2>Commands</h2>
+    <p>Each button asks for confirmation. Write what the bike did in the note box after each press.</p>
+    <div class="grid">
+      <button data-cmd="positionSingle">positionSingle</button>
+      <button data-cmd="alarmArm">alarmArm</button>
+      <button data-cmd="alarmDisarm">alarmDisarm</button>
+      <button data-cmd="engineResume">engineResume</button>
+      <button data-cmd="engineStop" class="warn">engineStop</button>
+    </div>
+    <h2>Custom command (raw text)</h2>
+    <div class="row"><input id="custom" placeholder="e.g. B"><button id="customBtn">Send</button></div>
+  </section>
+
+  <section>
+    <h2>Note what the bike did</h2>
+    <div class="row"><input id="note" placeholder="e.g. wheel lock released, 2 beeps"><button id="noteBtn">Add</button></div>
+  </section>
+
+  <section>
+    <h2>Log</h2>
+    <div class="row"><button id="copyBtn">Copy log</button><button id="clearBtn">Clear log</button><button id="logoutBtn">Log out</button></div>
+    <div id="log"></div>
+  </section>
+</div>
+
+<script>
+const API = "https://webapp.elfaelectric.com/api";
+const $ = (id) => document.getElementById(id);
+let token = localStorage.getItem("token");
+let deviceId = null, lastPosId = null, lastEvent = null;
+
+const now = () => new Date().toLocaleTimeString("en-GB");
+function log(line) {
+  const all = (localStorage.getItem("log") || "") + `- ${now()} ${line}\n`;
+  localStorage.setItem("log", all);
+  $("log").textContent = all;
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(API + path, {
+    ...opts,
+    headers: { Accept: "application/json", Authorization: `Bearer ${token}`, ...(opts.headers || {}) },
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 120)}`);
+  return res.headers.get("content-type")?.includes("json") ? res.json() : res.text();
+}
+
+$("loginBtn").onclick = async () => {
+  const exp = new Date(Date.now() + 180 * 864e5).toISOString();
+  try {
+    const res = await fetch(API + "/session/token", {
+      method: "POST",
+      headers: { Authorization: "Basic " + btoa(`${$("phone").value.trim()}:${$("pw").value}`) },
+      body: new URLSearchParams({ expiration: exp }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    token = await res.text();
+    localStorage.setItem("token", token);
+    $("pw").value = "";
+    start();
+  } catch (e) { alert("Login failed: " + e.message); }
+};
+
+$("logoutBtn").onclick = () => { localStorage.removeItem("token"); location.reload(); };
+$("clearBtn").onclick = () => { if (confirm("Clear the log?")) { localStorage.removeItem("log"); $("log").textContent = ""; } };
+$("copyBtn").onclick = async () => { await navigator.clipboard.writeText($("log").textContent); $("copyBtn").textContent = "Copied"; setTimeout(() => $("copyBtn").textContent = "Copy log", 1500); };
+$("noteBtn").onclick = () => { const v = $("note").value.trim(); if (v) { log(`NOTE: ${v}`); $("note").value = ""; } };
+
+async function send(type, attributes = {}) {
+  if (!confirm(`Send "${type}${attributes.data ? " " + attributes.data : ""}" to the bike?`)) return;
+  try {
+    const r = await api("/commands/send", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ deviceId, type, attributes }),
+    });
+    log(`SENT ${type}${attributes.data ? " '" + attributes.data + "'" : ""} -> ok${r && r.id === 0 ? " (delivered now)" : " (queued)"}`);
+  } catch (e) { log(`SENT ${type} -> FAILED ${e.message}`); }
+}
+document.querySelectorAll("[data-cmd]").forEach((b) => (b.onclick = () => send(b.dataset.cmd)));
+$("customBtn").onclick = () => { const v = $("custom").value.trim(); if (v) send("custom", { data: v }); };
+
+async function poll() {
+  try {
+    const p = (await api("/positions")).find((x) => x.deviceId === deviceId);
+    if (!p) return;
+    const a = p.attributes;
+    $("status").textContent =
+      `Report: ${new Date(p.serverTime).toLocaleTimeString("en-GB")}   GPS fix: ${p.valid ? "yes" : "no"}\n` +
+      `Event: ${a.event}   Battery: ${a.fuel1}%   Charging: ${a.door ? "yes" : "no"}   Moving: ${a.motion ? "yes" : "no"}\n` +
+      `All: ${JSON.stringify(a)}`;
+    if (p.id !== lastPosId && a.event !== lastEvent && lastEvent !== null) log(`TRACKER event ${lastEvent} -> ${a.event}`);
+    lastPosId = p.id; lastEvent = a.event;
+  } catch (e) { $("status").textContent = "Poll failed: " + e.message; }
+}
+
+async function start() {
+  try {
+    const devices = await api("/devices");
+    deviceId = devices[0].id;
+    $("login").hidden = true; $("app").hidden = false;
+    $("log").textContent = localStorage.getItem("log") || "";
+    log(`START device ${devices[0].name}`);
+    poll(); setInterval(poll, 5000);
+  } catch (e) { localStorage.removeItem("token"); token = null; alert("Session invalid, log in again."); }
+}
+if (token) start();
+</script>
+</body>
+</html>
