@@ -104,7 +104,10 @@ $("loginBtn").onclick = async () => {
 $("logoutBtn").onclick = () => { localStorage.removeItem("token"); location.reload(); };
 $("clearBtn").onclick = () => { if (confirm("Clear the log?")) { localStorage.removeItem("log"); $("log").textContent = ""; } };
 $("copyBtn").onclick = async () => { await navigator.clipboard.writeText($("log").textContent); $("copyBtn").textContent = "Copied"; setTimeout(() => $("copyBtn").textContent = "Copy log", 1500); };
-$("noteBtn").onclick = () => { const v = $("note").value.trim(); if (v) { log(`NOTE: ${v}`); $("note").value = ""; } };
+// One command, one note: buttons stay locked after a send until the user writes what happened.
+const cmdButtons = () => [...document.querySelectorAll("[data-cmd]"), $("customBtn")];
+const setLocked = (on) => { cmdButtons().forEach((b) => (b.disabled = on)); $("note").placeholder = on ? "What did the bike do? (required)" : "e.g. pressed fob, wheel lock released"; };
+$("noteBtn").onclick = () => { const v = $("note").value.trim(); if (v) { log(`NOTE: ${v}`); $("note").value = ""; setLocked(false); } };
 
 async function send(type, attributes = {}) {
   if (!confirm(`Send "${type}${attributes.data ? " " + attributes.data : ""}" to the bike?`)) return;
@@ -114,6 +117,7 @@ async function send(type, attributes = {}) {
       body: JSON.stringify({ deviceId, type, attributes }),
     });
     log(`SENT ${type}${attributes.data ? " '" + attributes.data + "'" : ""} -> ok${r && r.id === 0 ? " (delivered now)" : " (queued)"}`);
+    setLocked(true);
   } catch (e) { log(`SENT ${type} -> FAILED ${e.message}`); }
 }
 document.querySelectorAll("[data-cmd]").forEach((b) => (b.onclick = () => send(b.dataset.cmd)));
